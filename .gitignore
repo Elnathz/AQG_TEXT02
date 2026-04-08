@@ -1,0 +1,16 @@
+# Virtual Environment
+.venv/
+
+# Python Cache
+__pycache__/
+*.pyc
+
+# Models & Machine Learning
+model/
+
+# Output / Data Data
+questions_aqg.json
+
+# Bahan Ajar & File PDF (Mencegah file besar msuk ke repository)
+bahanajar/
+*.pdf
