@@ -5,6 +5,7 @@ Indonesian Lecture Text Using NLP-Based Preprocessing
 Kelompok: Farros Rifantiarno R. | Naia Syafina H. | Onalla Aldeanuva
 =============================================================================
 MODEL CONFIG (Fine-tuned local):
+  Base model   : cahya/t5-base-indonesian-summarization-cased
   Architecture : T5ForConditionalGeneration
   d_model      : 768  |  num_heads: 12  |  num_layers: 12  (T5-base size)
   vocab_size   : 32128
@@ -12,6 +13,9 @@ MODEL CONFIG (Fine-tuned local):
   pad_token_id : 0  |  eos_token_id: 1  |  decoder_start: 0
   Tokenizer    : T5Tokenizer  (tokenizer.json + tokenizer_config.json)
   Weights file : model.safetensors
+  Input prefix : "generate question: answer: {answer} context: {context}"
+  Training set : IDK-MRC fine-tuning | TyDiQA-ID evaluation
+  Results      : BLEU-1=61.71 | BLEU=31.19 | ROUGE-L=53.80
 =============================================================================
 STRUKTUR FOLDER (wajib):
   app.py
@@ -230,14 +234,14 @@ def load_model():
 
 def generate_question(context: str, answer: str, tokenizer, model) -> str:
     """
-    Format input dari notebook:  'konteks: {ctx} jawaban: {answer} pertanyaan:'
-    MAX_INPUT_LEN = 1024 sesuai config.json fine-tuned model
-    padding="longest" — tidak pad ke 1024, hemat compute.
+    Format input WAJIB konsisten dengan training (notebook STEP 10):
+        'generate question: answer: {answer} context: {context}'
+    MAX_INPUT_LEN = 1024 sesuai config.json fine-tuned model.
+    padding=False — tidak pad ke max_length saat inference, hemat compute.
     """
-    
-    
-    # diperbaiki lagi agar menjadi lebik 
-    input_text = f"konteks: {context.strip()} jawaban: {answer.strip()} pertanyaan:"
+    # FORMAT HARUS SAMA PERSIS DENGAN input_prefix di MODEL_CONFIGS notebook:
+    # 'generate question: answer: {answer} context: {context}'
+    input_text = f"generate question: answer: {answer.strip()} context: {context.strip()}"
     try:
         inputs = tokenizer(
             input_text,
@@ -293,7 +297,8 @@ with st.sidebar:
     <div style="background:#0f172a;border-radius:10px;padding:0.8rem;border:1px solid #1e293b">
         <div style="font-size:0.75rem;color:#94a3b8;margin-bottom:0.4rem">FINE-TUNED MODEL</div>
         <div style="font-size:0.8rem;color:#38bdf8;font-family:monospace">T5ForConditionalGeneration</div>
-        <div style="font-size:0.73rem;color:#64748b;margin-top:0.25rem">d_model: 768 · layers: 12+12</div>
+        <div style="font-size:0.73rem;color:#64748b;margin-top:0.25rem">base: cahya/t5-base-indo</div>
+        <div style="font-size:0.73rem;color:#64748b">d_model: 768 · layers: 12+12</div>
         <div style="font-size:0.73rem;color:#64748b">vocab: 32,128 · max_len: 1024</div>
         <div style="font-size:0.73rem;color:#64748b">weights: model.safetensors</div>
         <div style="font-size:0.78rem;color:{color};margin-top:0.5rem;font-weight:600">{label}</div>
@@ -315,7 +320,7 @@ if page == "🏠 Beranda":
     <div class="hero-banner">
         <h1>🎓 AQG — Automatic Question Generation</h1>
         <p>Generasi pertanyaan otomatis dari materi kuliah Indonesia yang tidak terstruktur.<br>
-        Fine-tuned IndoT5 · pipeline preprocessing 6 tahap · max input 1024 token.</p>
+        Fine-tuned T5 (cahya/t5-base-indo) · pipeline preprocessing 6 tahap · ROUGE-L 53.80%</p>
     </div>""", unsafe_allow_html=True)
 
     for col, val, lbl, color in zip(
@@ -599,9 +604,11 @@ elif page == "ℹ️ Tentang Project":
                 <div style="font-weight:600">{name}</div><div style="font-size:0.82rem;color:#64748b">{nim}</div></div>""", unsafe_allow_html=True)
 
         st.markdown("### 🤖 Spesifikasi Model")
-        for k, v in {"Architecture":"T5ForConditionalGeneration","Tokenizer":"T5Tokenizer",
+        for k, v in {"Base model":"cahya/t5-base-indonesian-summ","Architecture":"T5ForConditionalGeneration","Tokenizer":"T5Tokenizer",
                       "d_model":"768","d_ff":"3072","num_heads/layers":"12/12",
-                      "vocab_size":"32,128","max_input_length":"1024","weights":"model.safetensors",
+                      "vocab_size":"32,128","max_input_length":"1024",
+                      "Training format":"generate question: answer: ... context: ...",
+                      "weights":"model.safetensors",
                       "pad/eos/decoder_start":"0/1/0"}.items():
             st.markdown(f'<span class="info-chip">{k}: <b>{v}</b></span>', unsafe_allow_html=True)
 
