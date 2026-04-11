@@ -381,7 +381,7 @@ def estimate_tokens(text: str) -> int:
     return int(len(text.split()) * 1.3)
 
 
-def chunk_text(text: str, max_tok: int = 450, overlap: int = 50, meta: Dict = None) -> List[Dict]:
+def chunk_text(text: str, max_tok: int = 500, overlap: int = 50, meta: Dict = None) -> List[Dict]:
     sents = [s.strip() for s in SENT_SPLIT.split(text) if s.strip()]
     if not sents:
         return []
@@ -421,8 +421,7 @@ def full_preprocess_pipeline(raw_text: str) -> Dict:
     Tahap 1 — clean_text()
         Noise removal, normalisasi unicode, dehyphenation PDF, line joining.
 
-    Tahap 2 — Filter halaman & konten non-edukatif
-        is_content_page(): buang halaman cover/daftar isi.
+    Tahap 2 — Filter konten non-edukatif
         is_educational_content(): buang paragraf instruksi tugas/latihan.
 
     Tahap 3 — merge_short_paragraphs()
@@ -447,13 +446,11 @@ def full_preprocess_pipeline(raw_text: str) -> Dict:
         Chunking sentence-aware + prefix section ke setiap chunk.
     """
     cleaned = clean_text(raw_text)
-    if not is_content_page(cleaned):
-        return {"raw": raw_text, "cleaned": cleaned, "reconstructed": "",
-                "expanded": "", "restored": "", "chunks": [], "pipeline_stages": []}
 
+    # Memecah teks berdasarkan pemisah paragraf
     paras = [p.strip() for p in PARA_SPLIT_RE.split(cleaned) if p.strip()]
 
-    # Tahap 2 lanjut: filter non-edukatif
+    # Tahap 2 lanjut: filter non-edukatif (soal/latihan bawaan dari buku)
     filtered_paras, in_task_block = [], False
     for p in paras:
         if not is_educational_content(p):
@@ -465,6 +462,7 @@ def full_preprocess_pipeline(raw_text: str) -> Dict:
         in_task_block = False
         filtered_paras.append(p)
 
+    # Tahap 3: Gabungkan paragraf pendek
     paras = merge_short_paragraphs(filtered_paras, min_words=30)
 
     # Tahap 4: Rekonstruksi (termasuk heading → kalimat)

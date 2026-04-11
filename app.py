@@ -7,6 +7,7 @@ Kelompok: Farros Rifantiarno R. | Naia Syafina H. | Onalla Aldeanuva
 import os, re, io, json, random, warnings
 import streamlit as st
 import torch
+import difflib
 
 warnings.filterwarnings("ignore")
 
@@ -21,10 +22,10 @@ GEN_CONFIG     = dict(
     repetition_penalty=2.5, length_penalty=1.0,
     early_stopping=True, no_repeat_ngram_size=3,
 )
-REQUIRED_FILES = [
-    "config.json", "generation_config.json",
-    "tokenizer.json", "tokenizer_config.json", "model.safetensors"
-]
+# REQUIRED_FILES = [
+#     "config.json", "generation_config.json",
+#     "tokenizer.json", "tokenizer_config.json", "model.safetensors"
+# ]
 
 # ── PAGE CONFIG ──────────────────────────────────────────────────────────
 st.set_page_config(
@@ -390,22 +391,21 @@ def extract_text_from_pptx(b):
     except Exception as e:
         return f"[Error PPTX: {e}]"
 
-def check_model_files():
-    missing = [f for f in REQUIRED_FILES
-               if not os.path.exists(os.path.join(MODEL_DIR, f))]
-    return len(missing) == 0, missing
+# def check_model_files():
+#     missing = [f for f in REQUIRED_FILES
+#                if not os.path.exists(os.path.join(MODEL_DIR, f))]
+#     return len(missing) == 0, missing
 
 @st.cache_resource(show_spinner=False)
 def load_model():
     from transformers import T5ForConditionalGeneration, T5Tokenizer
-    ok, missing = check_model_files()
-    if not ok:
-        return None, None, f"File kurang: {', '.join(missing)}"
+    repo_id = "elnathzzz/idT5AQG"
     try:
-        tokenizer = T5Tokenizer.from_pretrained(MODEL_DIR, local_files_only=True)
+        tokenizer = T5Tokenizer.from_pretrained(repo_id)
         model = T5ForConditionalGeneration.from_pretrained(
-            MODEL_DIR, local_files_only=True,
-            use_safetensors=True, torch_dtype=torch.float32
+            repo_id,
+            use_safetensors=True,
+            torch_dtype=torch.float32
         )
         model.config.use_cache = True
         model.to(DEVICE).eval()
@@ -414,7 +414,7 @@ def load_model():
         return None, None, str(e)
 
 def generate_question(context, answer, tokenizer, model):
-    input_text = f"konteks: {context.strip()} jawaban: {answer.strip()} pertanyaan:"
+    input_text = f"generate question: answer: {answer.strip()} context: {context.strip()}" 
     try:
         inputs = tokenizer(
             input_text, max_length=MAX_INPUT_LEN,
@@ -432,18 +432,37 @@ def generate_question(context, answer, tokenizer, model):
         return f"[Error: {e}]"
 
 def build_choices(questions):
-    all_answers = [q["pseudo_answer"] for q in questions]
+    # Mengambil semua jawaban dan memastikan semuanya unik (menghapus duplikat)
+    unique_all_answers = list(set([q["pseudo_answer"].strip() for q in questions]))
     choices_all = []
+    
     for i, q in enumerate(questions):
-        correct = q["pseudo_answer"]
-        pool = [a for j, a in enumerate(all_answers) if j != i]
+        correct = q["pseudo_answer"].strip()
+        
+        # Membuat kumpulan pengecoh yang TIDAK BOLEH SAMA dengan jawaban benar
+        pool = [a for a in unique_all_answers if a.lower() != correct.lower()]
         random.shuffle(pool)
+        
+        # Ambil maksimal 3 pengecoh
         distractors = pool[:3]
+        
+        # Jika pengecoh dari teks kurang dari 3, tambahkan opsi fallback ini
+        fallbacks = [
+            "Semua jawaban di atas benar", 
+            "Tidak ada jawaban yang tepat", 
+            "Informasi tidak disebutkan"
+        ]
+        
+        fallback_idx = 0
         while len(distractors) < 3:
-            distractors.append("Tidak ada jawaban yang tepat")
-        opts = distractors[:3] + [correct]
+            distractors.append(fallbacks[fallback_idx])
+            fallback_idx += 1
+            
+        # Gabungkan pengecoh dengan jawaban yang benar lalu acak urutannya
+        opts = distractors + [correct]
         random.shuffle(opts)
         choices_all.append(opts)
+        
     return choices_all
 
 # ── SESSION STATE ────────────────────────────────────────────────────────
@@ -477,10 +496,10 @@ st.markdown("""
 # ════════════════════════════════════════════════════
 if st.session_state.phase == "upload":
 
-    ok_model, miss = check_model_files()
-    if not ok_model:
-        st.error(f"❌ File model belum lengkap: `{'`, `'.join(miss)}`")
-        st.stop()
+    # ok_model, miss = check_model_files()
+    # if not ok_model:
+    #     st.error(f"❌ File model belum lengkap: `{'`, `'.join(miss)}`")
+    #     st.stop()
 
     st.markdown('<div class="sec-label">Upload materi kuliah</div>', unsafe_allow_html=True)
 
@@ -540,33 +559,60 @@ elif st.session_state.phase == "generating":
     with st.spinner("Menjalankan preprocessing..."):
         res = full_preprocess_pipeline(st.session_state.raw_text)
 
-    max_q  = st.session_state.max_q
-    chunks = res["chunks"][:max_q]
-    pb     = st.progress(0.0, text="Generating soal...")
+    import difflib
+    max_q = st.session_state.max_q
+    chunks = res.get("chunks", [])
+    pb = st.progress(0.0, text="Generating soal...")
 
-    results, seen = [], set()
+    results = []
+    seen_questions = []
+
     for idx, ch in enumerate(chunks):
-        text   = ch.get("text", "").strip()
+        if len(results) >= max_q:
+            break
+
+        text = ch.get("text", "").strip()
+        if not text:
+            continue
+
         answer = pick_answer(text)
-        q      = generate_question(text, answer, tokenizer, model)
+        q = generate_question(text, answer, tokenizer, model)
         q_norm = q.lower().strip()
-        if q_norm not in seen and len(q_norm) >= 8 and not q_norm.startswith("[error"):
-            seen.add(q_norm)
-            results.append({
-                "chunk_id":      ch.get("chunk_id", idx),
-                "question":      q,
-                "context":       text,
-                "pseudo_answer": answer,
-            })
-        pb.progress((idx + 1) / len(chunks), text=f"Generating soal... {idx+1}/{len(chunks)}")
+
+        if len(q_norm) >= 8 and not q_norm.startswith("[error"):
+            is_duplicate = False
+            for seen_q in seen_questions:
+                similarity = difflib.SequenceMatcher(None, q_norm, seen_q).ratio()
+                if similarity > 0.90:
+                    is_duplicate = True
+                    break
+            
+            if not is_duplicate:
+                seen_questions.append(q_norm)
+                results.append({
+                    "chunk_id": ch.get("chunk_id", idx),
+                    "question": q,
+                    "context": text,
+                    "pseudo_answer": answer,
+                })
+                
+        pb.progress(min(len(results) / max_q, 1.0), text=f"Generating soal... {len(results)}/{max_q}")
 
     pb.empty()
-    st.session_state.questions    = results
+
+    if len(results) == 0:
+        st.error("Gagal membuat soal. Materi mungkin terlalu pendek atau format PDF tidak terbaca.")
+        if st.button("Kembali"):
+            st.session_state.phase = "upload"
+            st.rerun()
+        st.stop()
+
+    st.session_state.questions = results
     st.session_state.quiz_choices = build_choices(results)
-    st.session_state.quiz_idx     = 0
+    st.session_state.quiz_idx = 0
     st.session_state.quiz_answers = {}
-    st.session_state.quiz_score   = 0
-    st.session_state.phase        = "popup"
+    st.session_state.quiz_score = 0
+    st.session_state.phase = "popup"
     st.rerun()
 
 
