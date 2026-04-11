@@ -1,632 +1,741 @@
 """
-=============================================================================
-AQG Streamlit App — Improving Question Generation from Unstructured
-Indonesian Lecture Text Using NLP-Based Preprocessing
+AQG — Automatic Question Generator
+Single-page UX: Upload → Popup → Quiz (one by one)
 Kelompok: Farros Rifantiarno R. | Naia Syafina H. | Onalla Aldeanuva
-=============================================================================
-MODEL CONFIG (Fine-tuned local):
-  Base model   : cahya/t5-base-indonesian-summarization-cased
-  Architecture : T5ForConditionalGeneration
-  d_model      : 768  |  num_heads: 12  |  num_layers: 12  (T5-base size)
-  vocab_size   : 32128
-  inputs_length: 1024  →  MAX_INPUT_LEN = 1024
-  pad_token_id : 0  |  eos_token_id: 1  |  decoder_start: 0
-  Tokenizer    : T5Tokenizer  (tokenizer.json + tokenizer_config.json)
-  Weights file : model.safetensors
-  Input prefix : "generate question: answer: {answer} context: {context}"
-  Training set : IDK-MRC fine-tuning | TyDiQA-ID evaluation
-  Results      : BLEU-1=61.71 | BLEU=31.19 | ROUGE-L=53.80
-=============================================================================
-STRUKTUR FOLDER (wajib):
-  app.py
-  requirements.txt
-  model/
-    config.json
-    generation_config.json
-    tokenizer.json
-    tokenizer_config.json
-    model.safetensors      ← letakkan file ini di sini
-=============================================================================
 """
 
-import os
-import re
-import io
-import json
-import unicodedata
-import warnings
-from typing import List, Dict, Optional
-
+import os, re, io, json, random, warnings
 import streamlit as st
 import torch
 
 warnings.filterwarnings("ignore")
 
-# ─────────────────────────────────────────
-# KONSTANTA MODEL
-# ─────────────────────────────────────────
+# ── CONFIG ──────────────────────────────────────────────────────────────
 MODEL_DIR      = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model")
-MAX_INPUT_LEN  = 1024   # dari inputs_length & n_positions di config.json
+MAX_INPUT_LEN  = 1024
 MAX_TARGET_LEN = 64
 DEVICE         = "cuda" if torch.cuda.is_available() else "cpu"
-
-# Generation params — sesuai generation_config.json model fine-tuned
-GEN_CONFIG = dict(
-    decoder_start_token_id = 0,
-    eos_token_id           = 1,
-    pad_token_id           = 0,
-    use_cache              = True,   # override config.json (use_cache:false hanya saat train)
-    max_new_tokens         = MAX_TARGET_LEN,
-    num_beams              = 4,
-    repetition_penalty     = 2.5,
-    length_penalty         = 1.0,
-    early_stopping         = True,
-    no_repeat_ngram_size   = 3,
+GEN_CONFIG     = dict(
+    decoder_start_token_id=0, eos_token_id=1, pad_token_id=0,
+    use_cache=True, max_new_tokens=MAX_TARGET_LEN, num_beams=4,
+    repetition_penalty=2.5, length_penalty=1.0,
+    early_stopping=True, no_repeat_ngram_size=3,
 )
+REQUIRED_FILES = [
+    "config.json", "generation_config.json",
+    "tokenizer.json", "tokenizer_config.json", "model.safetensors"
+]
 
-# ─────────────────────────────────────────
-# PAGE CONFIG
-# ─────────────────────────────────────────
+# ── PAGE CONFIG ──────────────────────────────────────────────────────────
 st.set_page_config(
-    page_title="AQG – Indonesian Lecture Q-Generator",
-    page_icon="🎓",
-    layout="wide",
+    page_title="AQG — Question Generator",
+    page_icon="✦",
+    layout="centered",
     initial_sidebar_state="expanded",
 )
 
-# ─────────────────────────────────────────
-# CUSTOM CSS
-# ─────────────────────────────────────────
+# ── SIDEBAR ──────────────────────────────────────────────────────────────
+with st.sidebar:
+    st.markdown("""
+    <style>
+    [data-testid="stSidebar"] {
+        background: linear-gradient(160deg, #1E3A5F 0%, #2563A8 100%) !important;
+    }
+    [data-testid="stSidebar"] { color: #E8F4FF !important; }
+    [data-testid="stSidebar"] hr { border-color: rgba(147,196,238,0.25) !important; }
+    </style>
+
+    <div style="padding: 1.4rem 0.4rem 0.6rem;">
+        <div style="font-size:0.6rem;letter-spacing:0.22em;text-transform:uppercase;
+                    color:#93C4EE;font-weight:600;margin-bottom:0.5rem;">✦ NLP Project · 2026</div>
+        <div style="font-family:'Georgia',serif;font-size:1.5rem;font-weight:700;
+                    color:#FFFFFF;line-height:1.2;margin-bottom:0.3rem;">
+            Automatic<br>Question<br>Generator
+        </div>
+        <div style="font-size:0.75rem;color:rgba(147,196,238,0.8);margin-top:0.4rem;">
+            Fine-tuned IndoT5 untuk pembangkitan soal otomatis dari teks kuliah Bahasa Indonesia.
+        </div>
+    </div>
+    <hr style="margin: 1.2rem 0;">
+
+    <div style="font-size:0.6rem;letter-spacing:0.18em;text-transform:uppercase;
+                color:#93C4EE;font-weight:600;margin-bottom:0.8rem;">👥 Anggota Tim</div>
+    """, unsafe_allow_html=True)
+
+    members = [
+        ("Farros Rifantiarno R.", "A11.2024.15694"),
+        ("Naia Syafina H.",       "A11.2024.15554"),
+        ("Onalla Aldeanuva",      "A11.2024.15952"),
+    ]
+    for name, role in members:
+        st.markdown(f"""
+        <div style="display:flex;flex-direction:column;margin-bottom:0.75rem;
+                    background:rgba(255,255,255,0.07);border-radius:10px;
+                    padding:0.6rem 0.8rem;">
+            <span style="font-size:0.83rem;font-weight:600;color:#FFFFFF;">{name}</span>
+            <span style="font-size:0.7rem;color:rgba(147,196,238,0.75);margin-top:1px;">{role}</span>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("""
+    <hr style="margin: 1.2rem 0;">
+    <div style="font-size:0.6rem;letter-spacing:0.18em;text-transform:uppercase;
+                color:#93C4EE;font-weight:600;margin-bottom:0.8rem;">🤖 Informasi Model</div>
+    """, unsafe_allow_html=True)
+
+    model_info = [
+        ("Model",       "IndoT5-base"),
+        ("Task",        "Question Generation"),
+        ("Dataset",     "IDK-MRC + TyDiQA-ID"),
+        ("Pipeline",    "6-stage preprocessing"),
+        ("Framework",   "HuggingFace Transformers"),
+        ("Device",      DEVICE.upper()),
+    ]
+    for label, val in model_info:
+        st.markdown(f"""
+        <div style="display:flex;justify-content:space-between;align-items:center;
+                    margin-bottom:0.45rem;">
+            <span style="font-size:0.72rem;color:rgba(147,196,238,0.75);">{label}</span>
+            <span style="font-size:0.72rem;font-weight:600;color:#FFFFFF;
+                         background:rgba(255,255,255,0.1);border-radius:6px;
+                         padding:0.15rem 0.5rem;">{val}</span>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("""
+    <div style="margin-top:2rem;font-size:0.65rem;color:rgba(147,196,238,0.5);text-align:center;">
+        © 2026 · Kelompok AQG
+    </div>
+    """, unsafe_allow_html=True)
+
+# ── JS FIX: paksa sidebar tetap visible setiap rerun ─────────────────────────
+st.markdown("""
+<script>
+(function(){
+    if(document.getElementById('aqg-sb-fix'))return;
+    var s=document.createElement('style');
+    s.id='aqg-sb-fix';
+    s.textContent=
+        '[data-testid="stSidebarCollapseButton"],'
+        +'[data-testid="stSidebarOpenButton"],'
+        +'[data-testid="collapsedControl"]'
+        +'{visibility:visible!important;display:flex!important;opacity:1!important;pointer-events:auto!important;}';
+    document.head.appendChild(s);
+    function fix(){
+        document.querySelectorAll(
+            '[data-testid="stSidebarCollapseButton"],'
+            +'[data-testid="stSidebarOpenButton"],'
+            +'[data-testid="collapsedControl"]'
+        ).forEach(function(e){
+            e.style.setProperty('visibility','visible','important');
+            e.style.setProperty('opacity','1','important');
+            e.style.setProperty('display','flex','important');
+            e.style.setProperty('pointer-events','auto','important');
+        });
+    }
+    fix();
+    new MutationObserver(fix).observe(document.body,{childList:true,subtree:true});
+})();
+</script>
+""", unsafe_allow_html=True)
+
+# ── GLOBAL CSS ────────────────────────────────────────────────────────────
 st.markdown("""
 <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-    html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=Lora:ital,wght@0,400;0,600;1,400&display=swap');
 
-    section[data-testid="stSidebar"] {
-        background: linear-gradient(160deg, #0f172a 0%, #1e293b 100%);
-    }
-    section[data-testid="stSidebar"] * { color: #e2e8f0 !important; }
+:root {
+    --blue-900: #1E3A5F;
+    --blue-700: #2563A8;
+    --blue-500: #4A90D9;
+    --blue-300: #93C4EE;
+    --blue-100: #DBEAFE;
+    --blue-50:  #EFF6FF;
+    --bg-main:  #F0F6FF;
+    --bg-card:  #FFFFFF;
+    --bg-muted: #E8F0FD;
+    --text-dark: #1A2B45;
+    --text-mid:  #3D5A80;
+    --text-soft: #6B87A8;
+    --border:    #C8DCF5;
+    --border-soft: #DDEAF9;
+    --green-bg: #E8F7F2;
+    --red-bg:   #FEF2F2;
+}
 
-    .hero-banner {
-        background: linear-gradient(135deg, #1e3a5f 0%, #2d6a4f 100%);
-        border-radius: 16px; padding: 2rem 2.5rem; margin-bottom: 1.5rem; color: white;
-    }
-    .hero-banner h1 { margin: 0; font-size: 1.8rem; font-weight: 700; }
-    .hero-banner p  { margin: 0.5rem 0 0; opacity: 0.85; font-size: 0.95rem; }
+html, body, [class*="css"] {
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    color: var(--text-dark);
+}
 
-    .step-card {
-        background: #f8fafc; border: 1px solid #e2e8f0;
-        border-left: 4px solid #2563eb; border-radius: 10px;
-        padding: 1rem 1.25rem; margin-bottom: 0.75rem;
-    }
-    .step-card h4 { margin: 0 0 0.3rem; color: #1e40af; font-size: 0.92rem; }
-    .step-card p  { margin: 0; color: #475569; font-size: 0.88rem; }
+#MainMenu { visibility: hidden; }
 
-    .q-card {
-        background: white; border: 1px solid #dbeafe; border-radius: 12px;
-        padding: 1.2rem 1.5rem; margin-bottom: 1rem;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.06);
-    }
-    .q-card:hover { box-shadow: 0 4px 12px rgba(37,99,235,0.12); }
-    .q-num  { font-size: 0.75rem; font-weight: 600; color: #6366f1; text-transform: uppercase; letter-spacing: 0.05em; }
-    .q-text { font-size: 1rem; font-weight: 500; color: #1e293b; margin: 0.3rem 0 0.6rem; }
-    .q-ctx  { font-size: 0.82rem; color: #64748b; border-left: 3px solid #e2e8f0; padding-left: 0.75rem; }
-    .ans-badge {
-        display: inline-block; background: #dcfce7; color: #166534;
-        border-radius: 6px; padding: 0.2rem 0.6rem;
-        font-size: 0.8rem; font-weight: 600; margin-top: 0.5rem;
-    }
 
-    .compare-raw  { background: #fff1f2; border-left: 4px solid #f43f5e; border-radius: 8px; padding: 0.8rem; margin-bottom: 0.5rem; }
-    .compare-proc { background: #f0fdf4; border-left: 4px solid #22c55e; border-radius: 8px; padding: 0.8rem; }
-    .compare-raw p, .compare-proc p { margin: 0; font-size: 0.9rem; }
-    .label-raw  { font-size: 0.72rem; font-weight: 700; color: #f43f5e; text-transform: uppercase; }
-    .label-proc { font-size: 0.72rem; font-weight: 700; color: #22c55e; text-transform: uppercase; }
+.main .block-container {
+    background: var(--bg-main);
+    padding-top: 2.5rem;
+    padding-bottom: 4rem;
+    max-width: 720px;
+}
 
-    .metric-box { background: #1e3a5f; color: white; border-radius: 12px; padding: 1rem; text-align: center; }
-    .metric-box .val { font-size: 2rem; font-weight: 700; }
-    .metric-box .lbl { font-size: 0.8rem; opacity: 0.8; margin-top: 0.2rem; }
+/* ── HERO ── */
+.hero {
+    background: linear-gradient(135deg, var(--blue-900) 0%, var(--blue-700) 100%);
+    border-radius: 20px;
+    padding: 1.8rem 1.6rem 1.4rem;
+    margin-bottom: 2rem;
+    position: relative;
+    overflow: hidden;
+}
+.hero::before {
+    content:''; position:absolute; top:-40px; right:-40px;
+    width:180px; height:180px; background:rgba(255,255,255,0.04); border-radius:50%;
+}
+.hero::after {
+    content:''; position:absolute; bottom:-60px; left:-20px;
+    width:220px; height:220px; background:rgba(255,255,255,0.03); border-radius:50%;
+}
+.hero-eyebrow {
+    font-size:0.62rem; letter-spacing:0.22em; text-transform:uppercase;
+    color:var(--blue-300); font-weight:600; margin-bottom:0.6rem;
+}
+.hero-title {
+    font-family:'Lora',serif; font-size:1.6rem; line-height:1.18;
+    color:#FFF; font-weight:600; margin:0 0 0.4rem;
+}
+.hero-title em { font-style:italic; color:#93C4EE; font-weight:400; }
+.hero-sub { font-size:0.8rem; color:rgba(147,196,238,0.85); font-weight:300; margin-top:0.5rem; }
 
-    .quiz-question { background: white; border: 2px solid #bfdbfe; border-radius: 14px; padding: 1.5rem; margin-bottom: 1.2rem; }
-    .quiz-correct   { border-color: #22c55e !important; background: #f0fdf4 !important; }
-    .quiz-incorrect { border-color: #f43f5e !important; background: #fff1f2 !important; }
+/* ── SECTION LABEL ── */
+.sec-label {
+    font-size:0.65rem; letter-spacing:0.16em; text-transform:uppercase;
+    color:var(--text-soft); border-left:3px solid var(--blue-500);
+    padding-left:0.7rem; margin-bottom:1rem; font-weight:600;
+}
 
-    .scroll-box {
-        max-height: 280px; overflow-y: auto; background: #f1f5f9;
-        border-radius: 8px; padding: 1rem; font-size: 0.88rem;
-        color: #334155; line-height: 1.6; border: 1px solid #e2e8f0;
-    }
+/* ── CARD ── */
+.card {
+    background:var(--bg-card); border:1px solid var(--border-soft);
+    border-radius:14px; padding:1.6rem 1.8rem; margin-bottom:1rem;
+}
 
-    .info-chip {
-        display: inline-block; background: #eff6ff; color: #1d4ed8;
-        border: 1px solid #bfdbfe; border-radius: 6px;
-        padding: 0.2rem 0.6rem; font-size: 0.78rem; font-weight: 600; margin: 0.1rem;
-    }
+/* ── POPUP ── */
+@keyframes popIn {
+    from { opacity:0; transform:scale(0.82) translateY(24px); }
+    to   { opacity:1; transform:scale(1) translateY(0); }
+}
+
+/* ── QUIZ ── */
+.quiz-meta {
+    display:flex; align-items:center; justify-content:space-between;
+    margin-bottom:0.9rem;
+}
+.quiz-meta-label {
+    font-size:0.63rem; letter-spacing:0.16em; text-transform:uppercase;
+    color:var(--text-soft); font-weight:600;
+}
+.quiz-meta-counter {
+    font-family:'Lora',serif; font-size:1rem;
+    color:var(--blue-700); font-weight:600;
+}
+.progress-bar-wrap {
+    background:var(--blue-100); border-radius:99px;
+    height:5px; margin-bottom:1.8rem; overflow:hidden;
+}
+.progress-bar-fill {
+    height:100%;
+    background:linear-gradient(90deg, var(--blue-700), var(--blue-500));
+    border-radius:99px; transition:width 0.45s ease;
+}
+.quiz-q-label {
+    font-size:0.62rem; letter-spacing:0.16em; text-transform:uppercase;
+    color:var(--blue-500); font-weight:600; margin-bottom:0.55rem;
+}
+.quiz-q-text {
+    font-family:'Lora',serif; font-size:1.15rem;
+    color:var(--text-dark); line-height:1.58; margin-bottom:1.5rem;
+}
+
+/* ── RADIO ── */
+div[data-testid="stRadio"] > div > label * {
+    color: var(--text-dark) !important;
+}
+div[data-testid="stRadio"] label {
+    color: var(--text-dark) !important;
+}
+div[data-testid="stRadio"] > label { display:none !important; }
+div[data-testid="stRadio"] > div { gap:9px !important; flex-direction:column !important; }
+div[data-testid="stRadio"] > div > label {
+    background:var(--bg-card) !important;
+    border:1.5px solid var(--border) !important;
+    border-radius:10px !important; padding:0.82rem 1.1rem !important;
+    cursor:pointer !important;
+    transition:border-color 0.15s, background 0.15s !important;
+    color:var(--text-dark) !important; font-size:0.88rem !important;
+    width:100% !important;
+}
+div[data-testid="stRadio"] > div > label:hover {
+    border-color:var(--blue-500) !important;
+    background:var(--blue-50) !important;
+}
+div[data-testid="stRadio"] > div > label[data-checked="true"] {
+    border-color:var(--blue-700) !important;
+    background:var(--blue-50) !important;
+    color:var(--blue-700) !important; font-weight:600 !important;
+}
+
+/* ── RESULT ── */
+.result-card {
+    background:var(--bg-card); border:1px solid var(--border-soft);
+    border-radius:12px; padding:1.1rem 1.4rem; margin-bottom:0.7rem;
+    border-left:4px solid var(--border);
+}
+.result-card.correct { border-left-color:#16A34A; background:var(--green-bg); }
+.result-card.wrong   { border-left-color:#DC2626; background:var(--red-bg); }
+.result-q {
+    font-family:'Lora',serif; font-size:0.93rem;
+    color:var(--text-dark); margin-bottom:0.35rem;
+}
+.result-ans { font-size:0.8rem; color:var(--text-mid); }
+
+/* ── SCORE ── */
+.score-wrap { text-align:center; padding:1.8rem 0 1.4rem; }
+.score-big {
+    font-family:'Lora',serif; font-size:4.5rem;
+    font-weight:600; color:var(--blue-700); line-height:1;
+}
+.score-label {
+    font-size:0.68rem; letter-spacing:0.16em; text-transform:uppercase;
+    color:var(--text-soft); margin-top:0.4rem; font-weight:600;
+}
+.score-grade {
+    display:inline-block; background:var(--blue-50); color:var(--blue-700);
+    border:1.5px solid var(--blue-100); border-radius:99px;
+    font-size:0.74rem; font-weight:700; padding:0.28rem 1.2rem;
+    margin-top:0.7rem; letter-spacing:0.08em; text-transform:uppercase;
+}
+
+/* ── BUTTONS ── */
+.stButton > button {
+    background:var(--blue-700) !important; color:#FFF !important;
+    border:none !important; border-radius:10px !important;
+    font-family:'Plus Jakarta Sans',sans-serif !important;
+    font-size:0.87rem !important; font-weight:600 !important;
+    padding:0.65rem 1.8rem !important;
+    transition:background 0.15s, transform 0.1s !important;
+    letter-spacing:0.01em !important;
+}
+.stButton > button:hover {
+    background:var(--blue-900) !important;
+    transform:translateY(-1px) !important;
+}
+
+/* ── FILE UPLOADER ── */
+[data-testid="stFileUploader"] {
+    background:var(--bg-card) !important;
+    border:2px dashed var(--border) !important;
+    border-radius:14px !important;
+    transition:border-color 0.2s !important;
+}
+[data-testid="stFileUploader"]:hover {
+    border-color:var(--blue-500) !important;
+}
+
+/* progress bar */
+div[data-testid="stProgress"] > div > div {
+    background:var(--blue-500) !important;
+}
+
+/* slider */
+.stSlider [data-baseweb="slider"] [data-testid="stThumbValue"] {
+    background:var(--blue-700) !important;
+}
 </style>
 """, unsafe_allow_html=True)
 
-
-# ─────────────────────────────────────────────────────
-# ██  PREPROCESSING PIPELINE
-# ─────────────────────────────────────────────────────
+# ── HELPERS ─────────────────────────────────────────────────────────────
 from preprocess import full_preprocess_pipeline, pick_answer
 
-
-# ─────────────────────────────────────────────────────
-# ██  EXTRACT TEXT
-# ─────────────────────────────────────────────────────
-def extract_text_from_pdf(b: bytes) -> str:
+def extract_text_from_pdf(b):
     try:
         import pdfplumber
         parts = []
         with pdfplumber.open(io.BytesIO(b)) as pdf:
             for page in pdf.pages:
                 t = page.extract_text()
-                if t: parts.append(t)
+                if t:
+                    parts.append(t)
         return "\n\n".join(parts)
-    except Exception as e: return f"[Error PDF: {e}]"
+    except Exception as e:
+        return f"[Error PDF: {e}]"
 
-
-def extract_text_from_docx(b: bytes) -> str:
+def extract_text_from_docx(b):
     try:
         from docx import Document
         doc = Document(io.BytesIO(b))
         return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
-    except Exception as e: return f"[Error DOCX: {e}]"
+    except Exception as e:
+        return f"[Error DOCX: {e}]"
 
-
-def extract_text_from_pptx(b: bytes) -> str:
+def extract_text_from_pptx(b):
     try:
         from pptx import Presentation
         prs = Presentation(io.BytesIO(b))
         parts = []
         for slide in prs.slides:
             for shape in slide.shapes:
-                if shape.has_text_frame: parts.append(shape.text_frame.text)
+                if shape.has_text_frame:
+                    parts.append(shape.text_frame.text)
         return "\n".join(parts)
-    except Exception as e: return f"[Error PPTX: {e}]"
-
-
-# ─────────────────────────────────────────────────────
-# ██  MODEL LOADING — LOCAL FINE-TUNED
-# ─────────────────────────────────────────────────────
-REQUIRED_FILES = ["config.json", "generation_config.json",
-                  "tokenizer.json", "tokenizer_config.json", "model.safetensors"]
-
+    except Exception as e:
+        return f"[Error PPTX: {e}]"
 
 def check_model_files():
-    missing = [f for f in REQUIRED_FILES if not os.path.exists(os.path.join(MODEL_DIR, f))]
+    missing = [f for f in REQUIRED_FILES
+               if not os.path.exists(os.path.join(MODEL_DIR, f))]
     return len(missing) == 0, missing
-
 
 @st.cache_resource(show_spinner=False)
 def load_model():
-    """
-    Load fine-tuned T5 dari folder model/ secara lokal.
-    - T5Tokenizer (tokenizer.json + tokenizer_config.json)
-    - T5ForConditionalGeneration via model.safetensors
-    - MAX_INPUT_LEN = 1024 (dari inputs_length di config.json)
-    - use_cache di-override True untuk inference
-    """
     from transformers import T5ForConditionalGeneration, T5Tokenizer
-
     ok, missing = check_model_files()
     if not ok:
-        return None, None, (
-            f"File model tidak ditemukan di `model/`: **{', '.join(missing)}**\n\n"
-            "Salin semua file model ke folder `model/` di samping `app.py`."
-        )
+        return None, None, f"File kurang: {', '.join(missing)}"
     try:
         tokenizer = T5Tokenizer.from_pretrained(MODEL_DIR, local_files_only=True)
-        model     = T5ForConditionalGeneration.from_pretrained(
-            MODEL_DIR,
-            local_files_only = True,
-            use_safetensors  = True,
-            torch_dtype      = torch.float32,
+        model = T5ForConditionalGeneration.from_pretrained(
+            MODEL_DIR, local_files_only=True,
+            use_safetensors=True, torch_dtype=torch.float32
         )
-        model.config.use_cache = True   # override: False hanya untuk training
-        model.to(DEVICE)
-        model.eval()
+        model.config.use_cache = True
+        model.to(DEVICE).eval()
         return tokenizer, model, None
     except Exception as e:
         return None, None, str(e)
 
-
-def generate_question(context: str, answer: str, tokenizer, model) -> str:
-    """
-    Format input WAJIB konsisten dengan training (notebook STEP 10):
-        'generate question: answer: {answer} context: {context}'
-    MAX_INPUT_LEN = 1024 sesuai config.json fine-tuned model.
-    padding=False — tidak pad ke max_length saat inference, hemat compute.
-    """
-    # FORMAT HARUS SAMA PERSIS DENGAN input_prefix di MODEL_CONFIGS notebook:
-    # 'generate question: answer: {answer} context: {context}'
-    input_text = f"generate question: answer: {answer.strip()} context: {context.strip()}"
+def generate_question(context, answer, tokenizer, model):
+    input_text = f"konteks: {context.strip()} jawaban: {answer.strip()} pertanyaan:"
     try:
         inputs = tokenizer(
-            input_text,
-            max_length     = MAX_INPUT_LEN,
-            truncation     = True,
-            padding        = False,
-            return_tensors = "pt",
+            input_text, max_length=MAX_INPUT_LEN,
+            truncation=True, padding=False, return_tensors="pt"
         ).to(DEVICE)
         with torch.no_grad():
-            outputs = model.generate(input_ids=inputs["input_ids"],
-                                     attention_mask=inputs["attention_mask"],
-                                     **GEN_CONFIG)
+            outputs = model.generate(
+                input_ids=inputs["input_ids"],
+                attention_mask=inputs["attention_mask"],
+                **GEN_CONFIG
+            )
         result = tokenizer.decode(outputs[0], skip_special_tokens=True).strip()
-        return result if result else "[pertanyaan tidak dapat di-generate]"
+        return result if result else "[tidak dapat di-generate]"
     except Exception as e:
         return f"[Error: {e}]"
 
+def build_choices(questions):
+    all_answers = [q["pseudo_answer"] for q in questions]
+    choices_all = []
+    for i, q in enumerate(questions):
+        correct = q["pseudo_answer"]
+        pool = [a for j, a in enumerate(all_answers) if j != i]
+        random.shuffle(pool)
+        distractors = pool[:3]
+        while len(distractors) < 3:
+            distractors.append("Tidak ada jawaban yang tepat")
+        opts = distractors[:3] + [correct]
+        random.shuffle(opts)
+        choices_all.append(opts)
+    return choices_all
 
-# (pick_answer moved to preprocess.py)
+# ── SESSION STATE ────────────────────────────────────────────────────────
+defaults = {
+    "phase":        "upload",
+    "questions":    [],
+    "quiz_choices": [],
+    "quiz_idx":     0,
+    "quiz_answers": {},
+    "quiz_score":   0,
+    "raw_text":     "",
+    "file_name":    "",
+    "max_q":        8,
+}
+for k, v in defaults.items():
+    if k not in st.session_state:
+        st.session_state[k] = v
+
+# ── HERO (always visible) ────────────────────────────────────────────────
+st.markdown("""
+<div class="hero">
+    <div class="hero-eyebrow">✦ Automatic Question Generation · 2026</div>
+    <h1 class="hero-title">Dari teks kuliah<br>ke pertanyaan <em>bermakna</em></h1>
+    <p class="hero-sub">Fine-tuned IndoT5 · Pipeline preprocessing 6 tahap · IDK-MRC &amp; TyDiQA-ID</p>
+</div>
+""", unsafe_allow_html=True)
 
 
-def generate_questions_from_chunks(chunks, tokenizer, model, max_chunks=20, progress_cb=None):
+# ════════════════════════════════════════════════════
+# PHASE: UPLOAD
+# ════════════════════════════════════════════════════
+if st.session_state.phase == "upload":
+
+    ok_model, miss = check_model_files()
+    if not ok_model:
+        st.error(f"❌ File model belum lengkap: `{'`, `'.join(miss)}`")
+        st.stop()
+
+    st.markdown('<div class="sec-label">Upload materi kuliah</div>', unsafe_allow_html=True)
+
+    uploaded = st.file_uploader(
+        "Drag & drop atau klik — PDF, DOCX, atau PPTX",
+        type=["pdf", "docx", "pptx"],
+        label_visibility="collapsed",
+    )
+
+    if uploaded:
+        ftype  = uploaded.name.split(".")[-1].lower()
+        fbytes = uploaded.read()
+
+        col_q, col_btn = st.columns([3, 1])
+        with col_q:
+            max_q = st.slider("Jumlah soal", 3, 20, 8)
+        with col_btn:
+            st.markdown("<br>", unsafe_allow_html=True)
+            if st.button("Generate →", use_container_width=True, type="primary"):
+                with st.spinner("📄 Membaca file..."):
+                    extractor = {
+                        "pdf":  extract_text_from_pdf,
+                        "docx": extract_text_from_docx,
+                        "pptx": extract_text_from_pptx,
+                    }
+                    raw_text = extractor[ftype](fbytes)
+
+                if raw_text.startswith("[Error"):
+                    st.error(raw_text)
+                else:
+                    st.session_state.raw_text  = raw_text
+                    st.session_state.file_name = uploaded.name
+                    st.session_state.max_q     = max_q
+                    st.session_state.phase     = "generating"
+                    st.rerun()
+
+
+# ════════════════════════════════════════════════════
+# PHASE: GENERATING
+# ════════════════════════════════════════════════════
+elif st.session_state.phase == "generating":
+
+    st.markdown('<div class="card">', unsafe_allow_html=True)
+    st.markdown("### ⚙️ Sedang memproses materi...")
+    st.markdown('</div>', unsafe_allow_html=True)
+
+    with st.spinner("Memuat model AI..."):
+        tokenizer, model, err = load_model()
+
+    if err:
+        st.error(f"❌ {err}")
+        if st.button("← Kembali"):
+            st.session_state.phase = "upload"
+            st.rerun()
+        st.stop()
+
+    with st.spinner("Menjalankan preprocessing..."):
+        res = full_preprocess_pipeline(st.session_state.raw_text)
+
+    max_q  = st.session_state.max_q
+    chunks = res["chunks"][:max_q]
+    pb     = st.progress(0.0, text="Generating soal...")
+
     results, seen = [], set()
-    for idx, ch in enumerate(chunks[:max_chunks]):
+    for idx, ch in enumerate(chunks):
         text   = ch.get("text", "").strip()
         answer = pick_answer(text)
         q      = generate_question(text, answer, tokenizer, model)
         q_norm = q.lower().strip()
         if q_norm not in seen and len(q_norm) >= 8 and not q_norm.startswith("[error"):
             seen.add(q_norm)
-            results.append({"chunk_id": ch.get("chunk_id", idx), "question": q, "context": text, "pseudo_answer": answer})
-        if progress_cb: progress_cb((idx + 1) / len(chunks[:max_chunks]))
-    return results
+            results.append({
+                "chunk_id":      ch.get("chunk_id", idx),
+                "question":      q,
+                "context":       text,
+                "pseudo_answer": answer,
+            })
+        pb.progress((idx + 1) / len(chunks), text=f"Generating soal... {idx+1}/{len(chunks)}")
+
+    pb.empty()
+    st.session_state.questions    = results
+    st.session_state.quiz_choices = build_choices(results)
+    st.session_state.quiz_idx     = 0
+    st.session_state.quiz_answers = {}
+    st.session_state.quiz_score   = 0
+    st.session_state.phase        = "popup"
+    st.rerun()
 
 
-# ─────────────────────────────────────────────────────
-# ██  SIDEBAR
-# ─────────────────────────────────────────────────────
-with st.sidebar:
-    st.markdown("## 🎓 AQG System")
-    st.markdown("**Indonesian Lecture Q-Generator**")
-    st.divider()
+# ════════════════════════════════════════════════════
+# PHASE: POPUP
+# ════════════════════════════════════════════════════
+elif st.session_state.phase == "popup":
+    n = len(st.session_state.questions)
 
-    page = st.radio("Nav", ["🏠 Beranda", "📄 Generate Pertanyaan", "🎯 Kuis Interaktif",
-                             "🔬 Analisis Preprocessing", "ℹ️ Tentang Project"],
-                    label_visibility="collapsed")
-
-    st.divider()
-    ok, miss = check_model_files()
-    color = "#22c55e" if ok else "#f43f5e"
-    label = "✅ Model siap" if ok else "❌ File belum lengkap"
-    st.markdown(f"""
-    <div style="background:#0f172a;border-radius:10px;padding:0.8rem;border:1px solid #1e293b">
-        <div style="font-size:0.75rem;color:#94a3b8;margin-bottom:0.4rem">FINE-TUNED MODEL</div>
-        <div style="font-size:0.8rem;color:#38bdf8;font-family:monospace">T5ForConditionalGeneration</div>
-        <div style="font-size:0.73rem;color:#64748b;margin-top:0.25rem">base: cahya/t5-base-indo</div>
-        <div style="font-size:0.73rem;color:#64748b">d_model: 768 · layers: 12+12</div>
-        <div style="font-size:0.73rem;color:#64748b">vocab: 32,128 · max_len: 1024</div>
-        <div style="font-size:0.73rem;color:#64748b">weights: model.safetensors</div>
-        <div style="font-size:0.78rem;color:{color};margin-top:0.5rem;font-weight:600">{label}</div>
-    </div>
-    """, unsafe_allow_html=True)
-    if not ok:
-        st.warning(f"Kurang: `{'`, `'.join(miss)}`")
-
-    st.markdown(f"**Device:** `{DEVICE.upper()}`")
-    st.divider()
-    st.markdown("<small style='color:#94a3b8'>© 2024 · Kelompok TEXT-02<br>Universitas Dian Nuswantoro</small>", unsafe_allow_html=True)
-
-
-# ─────────────────────────────────────────────────────
-# ██  BERANDA
-# ─────────────────────────────────────────────────────
-if page == "🏠 Beranda":
     st.markdown("""
-    <div class="hero-banner">
-        <h1>🎓 AQG — Automatic Question Generation</h1>
-        <p>Generasi pertanyaan otomatis dari materi kuliah Indonesia yang tidak terstruktur.<br>
-        Fine-tuned T5 (cahya/t5-base-indo) · pipeline preprocessing 6 tahap · ROUGE-L 53.80%</p>
-    </div>""", unsafe_allow_html=True)
+    <style>
+    .main .block-container { background: rgba(10,20,40,0.55) !important; }
+    </style>
+    """, unsafe_allow_html=True)
 
-    for col, val, lbl, color in zip(
-        st.columns(4),
-        ["T5-base", "1024",    "IDK-MRC",  "6 Tahap"],
-        ["Fine-tuned Model", "Max Input Tokens", "Dataset Training", "Pipeline Preprocessing"],
-        ["#2563eb", "#7c3aed", "#16a34a",   "#dc2626"],
-    ):
-        col.markdown(f"""
-        <div style="background:{color};border-radius:12px;padding:1rem;text-align:center;color:white">
-            <div style="font-size:1.5rem;font-weight:700">{val}</div>
-            <div style="font-size:0.78rem;opacity:0.85;margin-top:0.2rem">{lbl}</div>
-        </div>""", unsafe_allow_html=True)
+    _, col_mid, _ = st.columns([1, 3, 1])
+    with col_mid:
+        st.markdown(f"""
+        <div style="
+            background:#FFF;
+            border-radius:22px;
+            padding:2.6rem 2.4rem 1.6rem;
+            text-align:center;
+            box-shadow:0 28px 70px rgba(30,58,95,0.28);
+            border-top:4px solid #4A90D9;
+            margin-top:2rem;
+            animation:popIn 0.38s cubic-bezier(0.34,1.56,0.64,1);
+        ">
+            <div style="font-size:3rem;margin-bottom:0.9rem;">🎉</div>
+            <div style="font-family:'Lora',serif;font-size:1.6rem;font-weight:600;
+                        color:#1A2B45;margin-bottom:0.5rem;">Soal siap!</div>
+            <p style="font-size:0.84rem;color:#6B87A8;line-height:1.65;margin-bottom:1.4rem;">
+                Materi dari <b style="color:#1A2B45;">{st.session_state.file_name}</b><br>
+                berhasil diproses menjadi soal pilihan ganda.
+            </p>
+            <div style="display:inline-flex;align-items:center;gap:0.4rem;
+                        background:#EFF6FF;color:#2563A8;
+                        border:1.5px solid #DBEAFE;border-radius:99px;
+                        font-size:0.74rem;font-weight:700;padding:0.3rem 1.1rem;
+                        margin-bottom:1.8rem;letter-spacing:0.04em;">
+                ✦ &nbsp;{n} soal pilihan ganda
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
 
-    st.markdown("<br>", unsafe_allow_html=True)
+        st.markdown("<div style='height:0.8rem'></div>", unsafe_allow_html=True)
 
-    st.markdown("### 🤖 Spesifikasi Fine-tuned Model")
-    c1, c2 = st.columns(2)
-    for col, specs in [
-        (c1, {"Architecture":"T5ForConditionalGeneration", "Tokenizer":"T5Tokenizer",
-              "d_model":"768", "d_ff":"3072", "num_heads":"12", "num_layers":"12+12"}),
-        (c2, {"Max input length":"1024 tokens", "pad_token_id":"0", "eos_token_id":"1",
-              "decoder_start_token_id":"0", "Weights format":"SafeTensors", "Device":DEVICE.upper()}),
-    ]:
-        for k, v in specs.items():
-            col.markdown(f'<span class="info-chip">{k}: <b>{v}</b></span>', unsafe_allow_html=True)
+        if st.button("🚀  Mulai Kuis", use_container_width=True, type="primary"):
+            st.session_state.phase = "quiz"
+            st.rerun()
 
-    st.markdown("<br>", unsafe_allow_html=True)
-    st.markdown("### 🔄 Alur Kerja")
-    for col, (icon, title, desc) in zip(st.columns(6), [
-        ("📤","Upload","PDF / DOCX / PPT / Teks"),
-        ("🔍","Ekstraksi","Ekstrak teks dari dokumen"),
-        ("🧹","Cleaning","Normalisasi & hapus noise"),
-        ("🔧","Rekonstruksi","Bullet → kalimat naratif"),
-        ("✏️","Tanda Baca","Punctuation restoration"),
-        ("❓","Generate","Fine-tuned IndoT5 → pertanyaan"),
-    ]):
-        col.markdown(f"""
-        <div style="text-align:center;background:#f8fafc;border-radius:10px;padding:1rem;border:1px solid #e2e8f0">
-            <div style="font-size:1.8rem">{icon}</div>
-            <div style="font-weight:600;color:#1e293b;font-size:0.88rem;margin-top:0.3rem">{title}</div>
-            <div style="color:#64748b;font-size:0.76rem;margin-top:0.2rem">{desc}</div>
-        </div>""", unsafe_allow_html=True)
+        st.markdown("<div style='height:0.4rem'></div>", unsafe_allow_html=True)
 
-    st.markdown("<br>", unsafe_allow_html=True)
-    st.markdown("### 📂 Setup Model")
-    ok2, miss2 = check_model_files()
-    st.info("""
-**Letakkan semua file model di folder `model/` (sejajar dengan `app.py`):**
-```
-app.py
-requirements.txt
-model/
-├── config.json
-├── generation_config.json
-├── tokenizer.json
-├── tokenizer_config.json
-└── model.safetensors    ← file weights utama
-```
-    """)
-    if ok2: st.success("✅ Semua file model terdeteksi. Siap digunakan!")
-    else:   st.error(f"❌ File belum ada di `model/`: `{'`, `'.join(miss2)}`")
-
-
-# ─────────────────────────────────────────────────────
-# ██  GENERATE PERTANYAAN
-# ─────────────────────────────────────────────────────
-elif page == "📄 Generate Pertanyaan":
-    st.markdown("## 📄 Generate Pertanyaan dari Materi Kuliah")
-
-    ok, miss = check_model_files()
-    if not ok:
-        st.error(f"❌ File model belum lengkap: `{'`, `'.join(miss)}`\nLetakkan di folder `model/`.")
-        st.stop()
-
-    raw_text = ""
-    tab_file, tab_text = st.tabs(["📁 Upload File", "✍️ Input Teks Langsung"])
-
-    with tab_file:
-        uploaded = st.file_uploader("Upload materi (PDF, DOCX, PPTX)", type=["pdf","docx","pptx"])
-        if uploaded:
-            ftype = uploaded.name.split(".")[-1].lower()
-            fbytes = uploaded.read()
-            with st.spinner("Mengekstrak teks..."):
-                raw_text = {"pdf": extract_text_from_pdf, "docx": extract_text_from_docx, "pptx": extract_text_from_pptx}[ftype](fbytes)
-            if raw_text and not raw_text.startswith("[Error"):
-                st.success(f"✅ {len(raw_text):,} karakter dari `{uploaded.name}`")
-                with st.expander("Preview"):
-                    st.markdown(f'<div class="scroll-box">{raw_text[:3000].replace(chr(10),"<br>")}{"..." if len(raw_text)>3000 else ""}</div>', unsafe_allow_html=True)
-            else:
-                st.error(raw_text); raw_text = ""
-
-    with tab_text:
-        inp = st.text_area("Masukkan teks materi kuliah", placeholder="Tempel teks dari slide / modul...", height=200)
-        if inp.strip(): raw_text = inp
-
-    st.markdown("---")
-    c1, c2 = st.columns(2)
-    max_q    = c1.slider("Jumlah pertanyaan maksimum", 1, 30, 10)
-    show_cmp = c2.checkbox("Tampilkan perbandingan raw vs preprocessed", value=True)
-
-    if raw_text.strip():
-        if st.button("🚀 Generate Pertanyaan", type="primary", use_container_width=True):
-            ph = st.empty()
-            ph.info("⏳ Memuat fine-tuned model dari `model/`...")
-            tokenizer, model, err = load_model()
-            if err:
-                st.error(f"❌ {err}"); st.stop()
-            ph.success("✅ Fine-tuned model berhasil dimuat!")
-
-            with st.spinner("🔄 Menjalankan preprocessing pipeline..."):
-                res = full_preprocess_pipeline(raw_text)
-
-            st.markdown(f"**{len(res['chunks'])} chunks** siap di-generate")
-            pb = st.progress(0.0, text="Generating...")
-
-            questions = generate_questions_from_chunks(
-                res["chunks"], tokenizer, model, max_chunks=max_q,
-                progress_cb=lambda v: pb.progress(v, text=f"Generating... {int(v*100)}%")
-            )
-            pb.empty()
-            st.session_state.update({"questions": questions, "pipeline_result": res, "raw_text": raw_text})
-
-            if not questions:
-                st.warning("Tidak ada pertanyaan yang berhasil. Coba teks yang lebih panjang.")
-            else:
-                st.success(f"✅ {len(questions)} pertanyaan berhasil di-generate!")
-                for i, q in enumerate(questions, 1):
-                    st.markdown(f"""
-                    <div class="q-card">
-                        <div class="q-num">Pertanyaan {i}</div>
-                        <div class="q-text">{q['question']}</div>
-                        <div class="q-ctx"><b>Konteks:</b> {q['context'][:250]}{"..." if len(q['context'])>250 else ""}</div>
-                        <span class="ans-badge">💡 {q['pseudo_answer'][:100]}{"..." if len(q['pseudo_answer'])>100 else ""}</span>
-                    </div>""", unsafe_allow_html=True)
-
-                if show_cmp and len(questions) >= 2:
-                    st.markdown("### 📊 Perbandingan: Tanpa vs Dengan Preprocessing")
-                    for i, q in enumerate(questions[:3], 1):
-                        raw_q = generate_question(q["context"], q["pseudo_answer"], tokenizer, model)
-                        st.markdown(f"**Sampel {i}**")
-                        st.markdown(f"""
-                        <div class="compare-raw">
-                            <div class="label-raw">❌ Tanpa Preprocessing</div>
-                            <p>{raw_q}</p>
-                        </div>
-                        <div class="compare-proc">
-                            <div class="label-proc">✅ Dengan Preprocessing Pipeline</div>
-                            <p>{q['question']}</p>
-                        </div>""", unsafe_allow_html=True)
-
-                st.markdown("---")
-                st.download_button("📥 Download (JSON)",
-                    data=json.dumps([{"no":i+1,"question":q["question"],"answer":q["pseudo_answer"],"context":q["context"]} for i,q in enumerate(questions)], ensure_ascii=False, indent=2),
-                    file_name="questions_aqg.json", mime="application/json")
-    else:
-        st.info("👆 Upload file atau masukkan teks terlebih dahulu.")
-
-
-# ─────────────────────────────────────────────────────
-# ██  KUIS INTERAKTIF
-# ─────────────────────────────────────────────────────
-elif page == "🎯 Kuis Interaktif":
-    st.markdown("## 🎯 Kuis Interaktif")
-    if not st.session_state.get("questions"):
-        st.warning("⚠️ Belum ada pertanyaan. Generate dulu di **Generate Pertanyaan**."); st.stop()
-
-    questions = st.session_state["questions"]
-    for k, v in [("quiz_submitted", False), ("quiz_answers", {}), ("quiz_score", 0)]:
-        if k not in st.session_state: st.session_state[k] = v
-
-    st.markdown(f"**Total:** {len(questions)} pertanyaan  |  **Status:** {'✅ Selesai' if st.session_state['quiz_submitted'] else '🟡 Berlangsung'}")
-    st.divider()
-
-    if not st.session_state["quiz_submitted"]:
-        with st.form("quiz_form"):
-            for i, q in enumerate(questions):
-                st.markdown(f"""
-                <div class="quiz-question">
-                    <div style="font-size:0.78rem;font-weight:600;color:#6366f1;margin-bottom:0.4rem">PERTANYAAN {i+1}</div>
-                    <div style="font-size:1rem;font-weight:500;color:#1e293b">{q['question']}</div>
-                    <div style="font-size:0.8rem;color:#64748b;margin-top:0.5rem;border-left:3px solid #e2e8f0;padding-left:0.7rem">{q['context'][:150]}...</div>
-                </div>""", unsafe_allow_html=True)
-                st.text_input("Jawaban:", key=f"ans_{i}", label_visibility="collapsed", placeholder="Ketik jawaban kamu...")
-            if st.form_submit_button("✅ Kumpulkan Jawaban", type="primary", use_container_width=True):
-                score = 0
-                for i, q in enumerate(questions):
-                    usr = st.session_state.get(f"ans_{i}", "").strip().lower()
-                    ref = q["pseudo_answer"].strip().lower()
-                    rw, uw = set(re.findall(r"\w+", ref)), set(re.findall(r"\w+", usr))
-                    if rw and uw and len(uw & rw) / len(rw) >= 0.4: score += 1
-                    st.session_state["quiz_answers"][i] = usr
-                st.session_state.update({"quiz_score": score, "quiz_submitted": True})
-                st.rerun()
-    else:
-        score = st.session_state["quiz_score"]
-        total = len(questions)
-        pct   = round(score / total * 100)
-        grade = "A" if pct >= 85 else "B" if pct >= 70 else "C" if pct >= 55 else "D"
-        for col, val, lbl in zip(st.columns(3), [f"{score}/{total}", f"{pct}%", grade], ["Benar","Skor","Grade"]):
-            col.markdown(f'<div class="metric-box"><div class="val">{val}</div><div class="lbl">{lbl}</div></div>', unsafe_allow_html=True)
-
-        st.markdown("<br>", unsafe_allow_html=True)
-        for i, q in enumerate(questions):
-            usr = st.session_state["quiz_answers"].get(i, "")
-            ref = q["pseudo_answer"]
-            rw, uw = set(re.findall(r"\w+", ref.lower())), set(re.findall(r"\w+", usr.lower()))
-            correct = rw and uw and len(uw & rw) / len(rw) >= 0.4
-            cls  = "quiz-correct" if correct else "quiz-incorrect"
-            icon = "✅" if correct else "❌"
-            st.markdown(f"""
-            <div class="quiz-question {cls}">
-                <div style="font-size:0.78rem;font-weight:600;color:#6366f1">{icon} PERTANYAAN {i+1}</div>
-                <div style="font-size:1rem;font-weight:500;margin:0.3rem 0">{q['question']}</div>
-                <div style="font-size:0.85rem;color:#475569"><b>Jawabanmu:</b> {usr or "(tidak dijawab)"}</div>
-                <div style="font-size:0.85rem;color:#166534;margin-top:0.3rem"><b>Referensi:</b> {ref[:150]}</div>
-            </div>""", unsafe_allow_html=True)
-        if st.button("🔄 Ulangi Kuis", use_container_width=True):
-            st.session_state.update({"quiz_submitted": False, "quiz_answers": {}, "quiz_score": 0})
+        if st.button("↩  Upload ulang", use_container_width=True):
+            for k, v in defaults.items():
+                st.session_state[k] = v
             st.rerun()
 
 
-# ─────────────────────────────────────────────────────
-# ██  ANALISIS PREPROCESSING
-# ─────────────────────────────────────────────────────
-elif page == "🔬 Analisis Preprocessing":
-    st.markdown("## 🔬 Analisis Pipeline Preprocessing")
-    sample = """Sistem informasi adalah suatu sistem yang menyediakan informasi untuk manajemen.
+# ════════════════════════════════════════════════════
+# PHASE: QUIZ — satu per satu
+# ════════════════════════════════════════════════════
+elif st.session_state.phase == "quiz":
+    questions   = st.session_state.questions
+    choices_all = st.session_state.quiz_choices
+    idx         = st.session_state.quiz_idx
+    total       = len(questions)
 
-Komponen sistem informasi:
-- Perangkat keras (hardware)
-- Perangkat lunak (software)
-- Data dan informasi
+    if idx >= total:
+        st.session_state.phase = "result"
+        st.rerun()
 
-1. Perangkat keras merupakan komponen fisik komputer
-2. Perangkat lunak adalah program yang dijalankan komputer
-3. Data merupakan bahan mentah yang diolah menjadi informasi"""
+    q    = questions[idx]
+    opts = choices_all[idx]
+    pct  = idx / total * 100
 
-    inp = st.text_area("Masukkan teks untuk dianalisis", value=sample, height=180)
-    if st.button("🔬 Analisis", type="primary"):
-        res = full_preprocess_pipeline(inp)
-        for tab, key, label, prev_key in zip(
-            st.tabs(["1️⃣ Raw","2️⃣ Cleaned","3️⃣ Rekonstruksi","4️⃣ Punct.Restore","5️⃣ Chunks"]),
-            ["raw","cleaned","reconstructed","restored","chunks"],
-            ["Teks mentah asli","Setelah Text Cleaning","Setelah Rekonstruksi","Setelah Punctuation Restore","Hasil Chunking"],
-            [None,"raw","cleaned","reconstructed",None],
-        ):
-            with tab:
-                st.markdown(f"**{label}**")
-                if key == "chunks":
-                    st.markdown(f"{len(res['chunks'])} chunks (max ~450 tok, overlap 50)")
-                    for ch in res["chunks"]:
-                        with st.expander(f"Chunk {ch['chunk_id']+1} · {ch['n_sents']} kalimat · ~{ch['n_tokens']} token"):
-                            st.write(ch["text"])
-                else:
-                    st.markdown(f'<div class="scroll-box">{res[key].replace(chr(10),"<br>")}</div>', unsafe_allow_html=True)
-                    if prev_key:
-                        c1, c2 = st.columns(2)
-                        c1.metric("Karakter sebelum", len(res[prev_key]))
-                        c2.metric("Karakter sesudah", len(res[key]), delta=len(res[key])-len(res[prev_key]))
+    st.markdown(f"""
+    <div class="quiz-meta">
+        <span class="quiz-meta-label">Progress kuis</span>
+        <span class="quiz-meta-counter">{idx + 1} / {total}</span>
+    </div>
+    <div class="progress-bar-wrap">
+        <div class="progress-bar-fill" style="width:{pct:.1f}%"></div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown(f"""
+    <div class="card">
+        <div class="quiz-q-label">Pertanyaan {idx + 1:02d}</div>
+        <div class="quiz-q-text">{q['question']}</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    selected = st.radio(
+        "Pilih jawaban:",
+        options=opts,
+        key=f"quiz_radio_{idx}",
+        label_visibility="collapsed",
+    )
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    col_back, col_spacer, col_next = st.columns([1, 2, 1])
+    with col_back:
+        if idx > 0:
+            if st.button("← Kembali", use_container_width=True):
+                st.session_state.quiz_idx = idx - 1
+                st.rerun()
+    with col_next:
+        btn_label = "Selesai ✓" if idx == total - 1 else "Lanjut →"
+        if st.button(btn_label, use_container_width=True, type="primary"):
+            st.session_state.quiz_answers[idx] = selected
+            if selected.strip().lower() == q["pseudo_answer"].strip().lower():
+                st.session_state.quiz_score += 1
+            st.session_state.quiz_idx = idx + 1
+            if st.session_state.quiz_idx >= total:
+                st.session_state.phase = "result"
+            st.rerun()
 
 
-# ─────────────────────────────────────────────────────
-# ██  TENTANG PROJECT
-# ─────────────────────────────────────────────────────
-elif page == "ℹ️ Tentang Project":
-    st.markdown("## ℹ️ Tentang Project")
-    st.markdown("""
-    <div class="hero-banner">
-        <h1>Improving Question Generation from Unstructured Indonesian Lecture Text</h1>
-        <p>NLP-Based Preprocessing · Fine-tuned T5 · IDK-MRC · TyDiQA-ID · 2024</p>
-    </div>""", unsafe_allow_html=True)
+# ════════════════════════════════════════════════════
+# PHASE: RESULT
+# ════════════════════════════════════════════════════
+elif st.session_state.phase == "result":
+    questions = st.session_state.questions
+    answers   = st.session_state.quiz_answers
+    score     = st.session_state.quiz_score
+    total     = len(questions)
+    pct       = round(score / total * 100) if total else 0
+    grade     = "A" if pct >= 85 else "B" if pct >= 70 else "C" if pct >= 55 else "D"
 
-    c1, c2 = st.columns(2)
-    with c1:
-        st.markdown("### 👥 Tim Peneliti")
-        for name, nim in [("Farros Rifantiarno Ramadhani","A11.2024.15694"),
-                           ("Naia Syafina Hikmayanti","A11.2024.15554"),
-                           ("Onalla Aldeanuva","A11.2024.15952")]:
-            st.markdown(f"""<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:0.8rem 1rem;margin-bottom:0.5rem">
-                <div style="font-weight:600">{name}</div><div style="font-size:0.82rem;color:#64748b">{nim}</div></div>""", unsafe_allow_html=True)
+    st.markdown(f"""
+    <div class="score-wrap">
+        <div class="score-big">{pct}%</div>
+        <div class="score-label">Skor akhir · {score} dari {total} benar</div>
+        <div class="score-grade">Grade {grade}</div>
+    </div>
+    """, unsafe_allow_html=True)
 
-        st.markdown("### 🤖 Spesifikasi Model")
-        for k, v in {"Base model":"cahya/t5-base-indonesian-summ","Architecture":"T5ForConditionalGeneration","Tokenizer":"T5Tokenizer",
-                      "d_model":"768","d_ff":"3072","num_heads/layers":"12/12",
-                      "vocab_size":"32,128","max_input_length":"1024",
-                      "Training format":"generate question: answer: ... context: ...",
-                      "weights":"model.safetensors",
-                      "pad/eos/decoder_start":"0/1/0"}.items():
-            st.markdown(f'<span class="info-chip">{k}: <b>{v}</b></span>', unsafe_allow_html=True)
+    st.markdown("<br>", unsafe_allow_html=True)
+    st.markdown('<div class="sec-label">Rekap jawaban</div>', unsafe_allow_html=True)
 
-    with c2:
-        st.markdown("### 🎯 Masalah & Solusi")
-        for p, s in [
-            ("QG hanya bekerja pada teks terstruktur","Pipeline preprocessing 6 tahap"),
-            ("Bullet point tidak bisa diproses langsung","Rekonstruksi bullet → kalimat naratif"),
-            ("Teks kuliah minim tanda baca","Punctuation restoration otomatis"),
-            ("Dokumen panjang > batas token","Chunking max 900 tok — model support 1024"),
-            ("Dataset Indonesia terbatas","Fine-tune pada IDK-MRC + TyDiQA-ID"),
-        ]:
-            st.markdown(f'<div class="step-card"><h4>❌ {p}</h4><p>✅ {s}</p></div>', unsafe_allow_html=True)
+    for i, q in enumerate(questions):
+        usr   = answers.get(i, "(tidak dijawab)")
+        is_ok = usr.strip().lower() == q["pseudo_answer"].strip().lower()
+        cls   = "correct" if is_ok else "wrong"
+        icon  = "✓" if is_ok else "✕"
+        color = "#0F7B55" if is_ok else "#B91C1C"
+        st.markdown(f"""
+        <div class="result-card {cls}">
+            <div style="font-size:0.62rem;letter-spacing:0.14em;text-transform:uppercase;
+                        color:{color};font-weight:700;margin-bottom:0.35rem;">{icon} Soal {i+1:02d}</div>
+            <div class="result-q">{q['question']}</div>
+            <div class="result-ans">Jawabanmu: <b>{usr}</b></div>
+        </div>
+        """, unsafe_allow_html=True)
 
-        st.markdown("### 📚 Paper Rujukan")
-        for paper, year, url in [
-            ("Towards Automatic QG for Bahasa Indonesia","2024","https://link.springer.com/article/10.1007/s10639-024-12717-9"),
-            ("Automatic QG using CopyNet","2024","https://www.sciencedirect.com/science/article/pii/S1877050924031314"),
-            ("Enhancing QG in Bahasa Using PLMs","2024","https://www.iieta.org/journals/ria/paper/10.18280/ria.380421"),
-        ]:
-            st.markdown(f"- [{paper} ({year})]({url})")
+    st.markdown("<br>", unsafe_allow_html=True)
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button("🔄 Ulangi Kuis", use_container_width=True):
+            st.session_state.quiz_idx     = 0
+            st.session_state.quiz_answers = {}
+            st.session_state.quiz_score   = 0
+            st.session_state.quiz_choices = build_choices(questions)
+            st.session_state.phase        = "quiz"
+            st.rerun()
+    with col2:
+        if st.button("📤 Upload Materi Baru", use_container_width=True):
+            for k, v in defaults.items():
+                st.session_state[k] = v
+            st.rerun()
